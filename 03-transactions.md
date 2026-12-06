@@ -26,6 +26,7 @@ This details the exact format of on-chain transactions, which both sides need to
         * [Calculating Fees for Collaborative Transactions](#calculating-fees-for-collaborative-transactions)
     * [Dust Limits](#dust-limits)
     * [Commitment Transaction Construction](#commitment-transaction-construction)
+    * [Hybrid Post-quantum Channels](#hybrid-post-quantum-channels)
   * [Keys](#keys)
     * [Key Derivation](#key-derivation)
         * [`localpubkey`, `local_htlcpubkey`, `remote_htlcpubkey`, `local_delayedpubkey`, and `remote_delayedpubkey` Derivation](#localpubkey-local_htlcpubkey-remote_htlcpubkey-local_delayedpubkey-and-remote_delayedpubkey-derivation)
@@ -79,6 +80,7 @@ A `<>` designates an empty vector as required for compliance with MINIMALIF-stan
 `2 <pubkey1> <pubkey2> 2 OP_CHECKMULTISIG`
 
 * Where `pubkey1` is the lexicographically lesser of the two `funding_pubkey` in compressed format, and where `pubkey2` is the lexicographically greater of the two.
+* If `option_pq_hybrid` applies, the script is instead the one in [Funding Output (option_pq_hybrid)](#funding-output-option_pq_hybrid).
 
 ## Commitment Transaction
 
@@ -321,7 +323,7 @@ sense for those channels to ensure that outputs are economical to spend.
 Before the commitment transaction outputs are determined:
   - the base fee MUST be subtracted from the `to_local` or `to_remote` output,
     as specified in [Fee Calculation](#fee-calculation).
-  - if `option_anchors` applies:
+  - if `option_anchors` or `option_pq_hybrid` applies:
     - the `to_local_anchor` output value MUST be subtracted from the funder's output.
     - the `to_remote_anchor` output value MUST be subtracted from the funder's output.
 
@@ -805,7 +807,7 @@ committed HTLCs:
 * Calculate which committed HTLCs need to be trimmed (see [Trimmed Outputs](#trimmed-outputs)).
 * Calculate the base [commitment transaction fee](#fee-calculation).
 * Subtract this base fee from the funder (either `to_local` or `to_remote`).
-  If `option_anchors` applies to the commitment transaction,
+  If `option_anchors` or `option_pq_hybrid` applies to the commitment transaction,
   also subtract two times the fixed anchor size of 330 sats from the funder
   (either `to_local` or `to_remote`).
 * For every offered HTLC, if it is not trimmed, add an
@@ -816,12 +818,607 @@ committed HTLCs:
   add a [`to_local` output](#to_local-output).
 * If the `to_remote` amount is greater or equal to `dust_limit_satoshis`,
   add a [`to_remote` output](#to_remote-output).
-* If `option_anchors` applies to the commitment transaction:
+* If `option_anchors` or `option_pq_hybrid` applies to the commitment transaction:
   * if `to_local` exists or there are untrimmed HTLCs, add a [`to_local_anchor` output](#to_local_anchor-and-to_remote_anchor-output-option_anchors).
   * if `to_remote` exists or there are untrimmed HTLCs, add a [`to_remote_anchor` output](#to_local_anchor-and-to_remote_anchor-output-option_anchors).
 * If `zero_fee_commitments` applies to the commitment transaction:
   * add a [`shared_anchor` output](#shared_anchor-output-zero_fee_commitments).
+* If `option_pq_hybrid` applies, use the scripts in [Commitment Transaction Outputs (option_pq_hybrid)](#commitment-transaction-outputs-option_pq_hybrid) for every output, anchors included.
 * Sort the outputs into [BIP 69+CLTV order](#transaction-output-ordering).
+
+## Hybrid Post-quantum Channels
+
+`option_pq_hybrid` in `channel_type` adds a Falcon-512 signature check next to
+every secp256k1 signature check in the funding output and in the outputs of the
+commitment and HTLC transactions, anchors included, and adds a hash lock to
+every revocation path. Every on-chain spending path that needs a signature then
+needs a secp256k1 signature and a Falcon-512 signature from the same party, so
+spending the channel's outputs stays protected as long as either signature
+scheme holds. This assumes the two nodes exchanged their keys over an
+authentic connection: peer authentication (BOLT #8) still relies on secp256k1
+alone (see [Rationale](#rationale-option_pq_hybrid)).
+
+The channel type is based on `option_static_remotekey` and has anchor outputs
+like `option_anchors`, but it does not include `option_anchors`: its anchors
+and HTLC transactions differ from those, as described below.
+
+It is built on `OP_CHECKSIGPQVERIFY`, from the draft PR
+[bitcoinknots/bitcoin#531](https://github.com/bitcoinknots/bitcoin/pull/531)
+and specified in
+[pq-checksig-regtest.md](https://github.com/Kilombino/bitcoin/blob/99f29cbc63/doc/pq-checksig-regtest.md),
+which is the normative reference for the opcode, its operands, its signature
+hash and its algorithm numbers; this section only says where a channel uses
+it. That deployment is unscheduled on every network and can only be set on
+regtest, so this channel type can only be used on regtest until the opcode is
+in force elsewhere.
+
+### The Post-quantum Check
+
+In the scripts below, `PQCHECK(h)` stands for these 43 bytes:
+
+    OP_1 OP_3 OP_4 <h> OP_CHECKSIGPQVERIFY
+    OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_DROP
+
+where `<h>` is a 32-byte push of `SHA256(pk)` for a Falcon-512 public key
+`pk`. These are the operands of the standard Falcon-512 template of #531:
+algorithm 1, three signature chunks and four public key chunks.
+`OP_CHECKSIGPQVERIFY` does not pop anything, so the drops remove the four
+operands and the seven witness items it checked.
+
+In a witness, `<pq(X)>` stands for those seven items, in this order:
+
+    sig_1 sig_2 sig_3 pk_1 pk_2 pk_3 pk_4
+
+where `pk_1 || pk_2 || pk_3 || pk_4` is the 897-byte Falcon-512 public key
+`X`, and `sig_1 || sig_2 || sig_3` is a signature made with its private key,
+followed by its hash type byte (618 to 753 bytes), each split as
+#531 requires: every chunk but the last is exactly 256 bytes.
+
+Each Falcon-512 signature signs the same signature hash, over the same witness
+script, as the secp256k1 signature next to it in the same spending path, with
+the same hash type. In this channel type that is always `SIGHASH_ALL` (`0x01`),
+or `SIGHASH_ALL|SIGHASH_UNIFIED` (`0x21`) where
+[`option_unified_sigs`](#unified-signature-hash) applies, since #531 accepts no
+other hash type.
+
+Until the opcode is in force, `PQCHECK` only drops items, and each spending
+path is protected by its secp256k1 check alone, as in a channel without this
+option. That is why every spending path below that needs a signature keeps a
+secp256k1 check.
+
+### Post-quantum Keys
+
+For each channel with `option_pq_hybrid`, each node has five Falcon-512 key
+pairs, one for each of its secp256k1 basepoints:
+
+| key                         | checked in                                                   | sent to the peer |
+|-----------------------------|--------------------------------------------------------------|------------------|
+| `pq_funding_pubkey`         | the funding output                                           | the key          |
+| `pq_htlc_pubkey`            | HTLC outputs, through HTLC transactions or directly          | the key          |
+| `pq_payment_pubkey`         | its `to_remote` output, on the peer's commitment transaction | its `SHA256`     |
+| `pq_delayed_payment_pubkey` | its `to_local` output and its HTLC transaction outputs       | its `SHA256`     |
+| `pq_revocation_pubkey`      | revocation paths, on the peer's transactions                 | its `SHA256`     |
+
+These keys are the same for every commitment transaction of the channel: a
+Falcon-512 key cannot be tweaked the way a secp256k1 key is. The peer verifies
+signatures made with the first two, so it receives those keys whole. Scripts
+only contain `SHA256` of a key, and the key itself appears only in a spending
+witness. In the scripts, `local_pq_*` and `remote_pq_*` are these keys of the
+node that owns the commitment transaction and of its peer.
+
+Each node also generates a second series of per-commitment secrets,
+`pq_per_commitment_secret`, with the algorithm in
+[Per-commitment Secret Requirements](#per-commitment-secret-requirements),
+from a seed of its own, `pq_per_commitment_seed`, using index `2^48 - 1 - n`
+for commitment number `n`. Its hash:
+
+    pq_revocation_lock = SHA256(pq_per_commitment_secret)
+
+plays the part of the per-commitment point for the post-quantum half: a node
+sends the lock of a commitment transaction before it is signed, and the secret when it
+revokes it. `local_pq_revocation_lock` is the lock of the node that owns the
+commitment transaction, for that commitment number.
+
+A node generating its keys and secrets for a channel with `option_pq_hybrid`:
+  - MUST generate its `pq_per_commitment_secret`s with the algorithm in
+    [Per-commitment Secret Requirements](#per-commitment-secret-requirements).
+  - MUST generate its Falcon-512 key pairs and `pq_per_commitment_seed` so
+    that someone able to compute any secp256k1 private key from its public key
+    still cannot compute them: in particular, not from a secret whose public
+    key it has sent to anyone or published, such as its node key, its
+    `funding_pubkey` or any `per_commitment_secret`.
+  - MUST use Falcon-512 key pairs, and a `pq_per_commitment_seed`, that it
+    uses for no other channel.
+
+A node receiving a `pq_per_commitment_secret`:
+  - MUST check that its `SHA256` is the `pq_revocation_lock` it received for
+    that commitment number.
+  - MUST fail the channel if the secret was not generated by the algorithm in
+    [Per-commitment Secret Requirements](#per-commitment-secret-requirements)
+    (for example, if it cannot be inserted as described in
+    [Efficient Per-commitment Secret Storage](#efficient-per-commitment-secret-storage)).
+  - MAY store these secrets in that compact form, separately from the
+    `per_commitment_secret` series.
+
+A valid Falcon-512 public key is 897 bytes: the header byte `0x09` followed by
+512 coefficients of 14 bits each, every one less than 12289. Keys are compared
+by their `SHA256`.
+
+### Funding Output (option_pq_hybrid)
+
+The funding output script is a P2WSH to:
+
+    <pubkey1> OP_CHECKSIGVERIFY
+    <pubkey2> OP_CHECKSIGVERIFY
+    PQCHECK(pq_hash1)
+    PQCHECK(pq_hash2)
+    OP_1
+
+where `pubkey1` and `pubkey2` are as in
+[Funding Transaction Output](#funding-transaction-output), and `pq_hash1` and
+`pq_hash2` are `SHA256` of the `pq_funding_pubkey` of the node whose
+`funding_pubkey` is `pubkey1` and `pubkey2` respectively.
+
+The witness that spends it is:
+
+    <pq(pq_funding_pubkey of node 2)> <pq(pq_funding_pubkey of node 1)> <signature_for_pubkey2> <signature_for_pubkey1>
+
+### Commitment Transaction Outputs (option_pq_hybrid)
+
+Outputs are added, trimmed and ordered as in
+[Commitment Transaction Construction](#commitment-transaction-construction),
+including the two anchor outputs, with the scripts below.
+
+#### `to_local_anchor` and `to_remote_anchor` Output (option_pq_hybrid)
+
+Each anchor is 330 satoshis and is added under the same conditions as with
+`option_anchors`. Its script is:
+
+    OP_IF
+        <local_funding_pubkey/remote_funding_pubkey> OP_CHECKSIGVERIFY
+        PQCHECK(SHA256(local_pq_funding_pubkey/remote_pq_funding_pubkey))
+    OP_ELSE
+        OP_16 OP_CHECKSEQUENCEVERIFY
+    OP_ENDIF
+    OP_1
+
+Its owner spends it with the witness:
+
+    <pq(local_pq_funding_pubkey/remote_pq_funding_pubkey)> <local_sig/remote_sig> 1
+
+After 16 blocks, anyone can sweep it with the witness `<>`. Both Falcon-512
+funding keys are revealed in the witness of the commitment transaction, so
+third parties can rebuild the script, as with `option_anchors`.
+
+#### `to_local` Output (option_pq_hybrid)
+
+    OP_IF
+        # Penalty transaction
+        <revocationpubkey> OP_CHECKSIGVERIFY
+        OP_SHA256 <local_pq_revocation_lock> OP_EQUALVERIFY
+        PQCHECK(SHA256(remote_pq_revocation_pubkey))
+    OP_ELSE
+        `to_self_delay`
+        OP_CHECKSEQUENCEVERIFY
+        OP_DROP
+        <local_delayedpubkey> OP_CHECKSIGVERIFY
+        PQCHECK(SHA256(local_pq_delayed_payment_pubkey))
+    OP_ENDIF
+    OP_1
+
+The remote node spends it, once the commitment transaction is revoked, with
+the witness:
+
+    <pq(remote_pq_revocation_pubkey)> <local_pq_per_commitment_secret> <revocationsig> 1
+
+The local node spends it with an input with nSequence `to_self_delay` and the
+witness:
+
+    <pq(local_pq_delayed_payment_pubkey)> <local_delayedsig> <>
+
+#### `to_remote` Output (option_pq_hybrid)
+
+    <remotepubkey> OP_CHECKSIGVERIFY
+    PQCHECK(SHA256(remote_pq_payment_pubkey))
+    1 OP_CHECKSEQUENCEVERIFY
+
+The remote node spends it with an input with nSequence `1` and the witness:
+
+    <pq(remote_pq_payment_pubkey)> <remote_sig>
+
+#### Offered HTLC Outputs (option_pq_hybrid)
+
+    OP_IF
+        # Revocation
+        <revocationpubkey> OP_CHECKSIGVERIFY
+        OP_SHA256 <local_pq_revocation_lock> OP_EQUALVERIFY
+        PQCHECK(SHA256(remote_pq_revocation_pubkey))
+    OP_ELSE
+        <remote_htlcpubkey> OP_CHECKSIGVERIFY
+        PQCHECK(SHA256(remote_pq_htlc_pubkey))
+        OP_IF
+            # To remote node with preimage
+            OP_SIZE 32 OP_EQUALVERIFY
+            OP_SHA256 <payment_hash> OP_EQUALVERIFY
+        OP_ELSE
+            # To local node via HTLC-timeout transaction (timelocked)
+            <local_htlcpubkey> OP_CHECKSIGVERIFY
+            PQCHECK(SHA256(local_pq_htlc_pubkey))
+        OP_ENDIF
+        1 OP_CHECKSEQUENCEVERIFY OP_DROP
+    OP_ENDIF
+    OP_1
+
+Witnesses:
+  - revocation, by the remote node:
+    `<pq(remote_pq_revocation_pubkey)> <local_pq_per_commitment_secret> <revocationsig> 1`
+  - remote node with the preimage, with nSequence `1`:
+    `<payment_preimage> 1 <pq(remote_pq_htlc_pubkey)> <remotehtlcsig> <>`
+  - HTLC-timeout transaction:
+    `<pq(local_pq_htlc_pubkey)> <localhtlcsig> <> <pq(remote_pq_htlc_pubkey)> <remotehtlcsig> <>`
+
+#### Received HTLC Outputs (option_pq_hybrid)
+
+    OP_IF
+        # Revocation
+        <revocationpubkey> OP_CHECKSIGVERIFY
+        OP_SHA256 <local_pq_revocation_lock> OP_EQUALVERIFY
+        PQCHECK(SHA256(remote_pq_revocation_pubkey))
+    OP_ELSE
+        <remote_htlcpubkey> OP_CHECKSIGVERIFY
+        PQCHECK(SHA256(remote_pq_htlc_pubkey))
+        OP_IF
+            # To local node via HTLC-success transaction
+            OP_SIZE 32 OP_EQUALVERIFY
+            OP_SHA256 <payment_hash> OP_EQUALVERIFY
+            <local_htlcpubkey> OP_CHECKSIGVERIFY
+            PQCHECK(SHA256(local_pq_htlc_pubkey))
+        OP_ELSE
+            # To remote node after timeout
+            <cltv_expiry> OP_CHECKLOCKTIMEVERIFY OP_DROP
+        OP_ENDIF
+        1 OP_CHECKSEQUENCEVERIFY OP_DROP
+    OP_ENDIF
+    OP_1
+
+Witnesses:
+  - revocation, by the remote node:
+    `<pq(remote_pq_revocation_pubkey)> <local_pq_per_commitment_secret> <revocationsig> 1`
+  - HTLC-success transaction:
+    `<pq(local_pq_htlc_pubkey)> <localhtlcsig> <payment_preimage> 1 <pq(remote_pq_htlc_pubkey)> <remotehtlcsig> <>`
+  - remote node after the timeout, with nSequence `1` and locktime at least
+    `cltv_expiry`:
+    `<> <pq(remote_pq_htlc_pubkey)> <remotehtlcsig> <>`
+
+### HTLC Transactions (option_pq_hybrid)
+
+HTLC-timeout and HTLC-success transactions are as in
+[HTLC-Timeout and HTLC-Success Transactions](#htlc-timeout-and-htlc-success-transactions)
+with `txin[0]` sequence `1`, except that:
+  - the witness is as given above for the HTLC output it spends.
+  - both signatures, and the Falcon-512 signatures with them, are
+    `SIGHASH_ALL`, or `SIGHASH_ALL|SIGHASH_UNIFIED` where
+    `option_unified_sigs` applies: `0x01` or `0x21`, never `0x83` or `0xa3`.
+  - `txout[0]` amount is the HTLC amount minus the fee given in
+    [Fees](#fees-option_pq_hybrid).
+  - `txout[0]` script is a P2WSH of the [`to_local` output](#to_local-output-option_pq_hybrid)
+    script above, with the `revocationpubkey`, `local_delayedpubkey` and
+    `local_pq_revocation_lock` of the commitment transaction it spends.
+
+### Closing Transaction (option_pq_hybrid)
+
+The closing transaction is as in [Closing Transaction](#closing-transaction),
+with the funding output witness given above. Each node's Falcon-512 signatures
+for it are exchanged in `closing_complete` and `closing_sig`.
+
+### Fees (option_pq_hybrid)
+
+The expected weights assume 73-byte secp256k1 signatures and 753-byte Falcon-512
+signatures with their hash type byte, the largest #531 accepts:
+
+    Commitment weight (option_pq_hybrid):   4543 + 172 * num-untrimmed-htlc-outputs
+    HTLC-timeout weight (option_pq_hybrid): 4184
+    HTLC-success weight (option_pq_hybrid): 4225
+
+They are made up as follows:
+
+| item                                   | bytes      |
+|----------------------------------------|-----------:|
+| `PQCHECK(h)` in a script               | 43         |
+| `<pq(X)>` in a witness                 | 1667 (max) |
+| funding output script                  | 157        |
+| funding output witness                 | 3641       |
+| `to_local` script                      | 200        |
+| `to_remote` script                     | 80         |
+| offered HTLC script                    | 318        |
+| received HTLC script                   | 325        |
+| HTLC-timeout witness                   | 3806       |
+| HTLC-success witness                   | 3847       |
+| anchor script                          | 84         |
+| anchor witness, by its owner           | 1829       |
+| `to_local` penalty witness             | 1978       |
+| offered HTLC penalty witness           | 2098       |
+| received HTLC penalty witness          | 2105       |
+
+Commitment: 900 weight of non-witness data (as with `option_anchors`), 2 for
+the segwit marker and flag, and the 3641-byte funding witness. HTLC
+transactions: 376 weight of non-witness data, 2, and the witness. These are
+upper bounds: they assume a 2-byte `to_self_delay` push and a 4-byte
+`cltv_expiry` push.
+
+The penalty witnesses replace those in
+[BOLT #5](05-onchain.md#penalty-transactions-weight-calculation). A single
+penalty transaction spending `to_local` and 78 HTLC outputs weighs about
+180000, within the standard transaction weight limit.
+
+Where `option_pq_hybrid` applies, these replace the requirements of
+[Fee Calculation](#fee-calculation):
+  - the fee for an HTLC-timeout transaction MUST be `feerate_per_kw` times 4184,
+    divided by 1000 (rounding down).
+  - the fee for an HTLC-success transaction MUST be `feerate_per_kw` times 4225,
+    divided by 1000 (rounding down).
+  - the base fee for a commitment transaction MUST be calculated as there, with
+    `weight` starting at 4543.
+
+[Trimmed Outputs](#trimmed-outputs) applies with these HTLC transaction fees.
+
+For comparison, with the same assumptions and one P2WPKH output for
+single-input spends (typical Falcon-512 signatures are about 656 bytes with the
+hash type, which makes each `<pq(X)>` about 97 bytes smaller):
+
+| transaction                           | `option_anchors` | `option_pq_hybrid` | ratio |
+|---------------------------------------|-----------------:|-------------------:|------:|
+| commitment, no HTLCs                  | 1124             | 4543               | 4.0   |
+| each untrimmed HTLC on a commitment   | 172              | 172                | 1     |
+| HTLC-timeout                          | 666              | 4184               | 6.3   |
+| HTLC-success                          | 706              | 4225               | 6.0   |
+| closing (two P2WPKH outputs)          | 676              | 4095               | 6.1   |
+| `to_local` penalty                    | 490              | 2308               | 4.7   |
+| `to_remote` sweep                     | 443              | 2153               | 4.9   |
+
+A unilateral close without HTLCs, the commitment transaction and the sweep of
+`to_local` after the delay, goes from about 1610 to about 6817 weight. Bumping
+its fee through an anchor, with one P2WPKH fee input and one output, takes a
+child of about 2430 weight (608 vbytes). Each
+HTLC resolved through a second-stage transaction adds about 6630 weight with
+its output and its sweep (172 + 4184 + 2274), against about 1330 today
+(172 + 666 + 490).
+
+### Message Size (option_pq_hybrid)
+
+`commitment_signed` carries one ECDSA signature and one Falcon-512 signature
+for each untrimmed HTLC, besides the two signatures for the commitment
+transaction. At maximum signature lengths with one or more HTLCs, the message
+size with the defined TLVs is `898 + 818 * num_htlcs` bytes:
+
+| field | bytes |
+|-------|------:|
+| Message type, channel ID, commitment ECDSA signature and HTLC count | 100 |
+| `funding_txid` (one-byte type, one-byte length and 32-byte value) | 34 |
+| `pq_signature` (three-byte type, three-byte length and 752-byte value) | 758 |
+| `pq_htlc_signatures` type and length (three bytes each) | 6 |
+| Per HTLC (64-byte ECDSA signature, two-byte length and 752-byte Falcon-512 signature) | 818 |
+
+The Falcon-512 signatures here do not include the on-chain hash type byte.
+With no HTLCs, the `pq_htlc_signatures` length is a single zero byte, so the
+maximum message size is 896 bytes.
+
+| Untrimmed HTLCs in both directions | Maximum message bytes |
+|------------------------------------|----------------------:|
+| 78 | 64702 |
+| 79 | 65520 |
+| 80 | 66338 |
+
+The [BOLT #8](08-transport.md#lightning-message-specification) limit is 65535
+bytes, including the message type but not the encrypted framing. With both
+peers advertising the same limit, 39 each permits 78 untrimmed HTLCs and
+leaves 833 bytes below that limit. A limit of 40 each would allow 80, which
+would not fit at maximum signature lengths. See
+[BOLT #2](02-peer-protocol.md#the-open_channel-message).
+
+### Relay Policy (option_pq_hybrid)
+
+In #531 (at 99f29cbc63), a spend that uses `OP_CHECKSIGPQVERIFY` is standard
+only if its witness script is exactly one of the two single-key templates
+defined there. Other spends stay under the default P2WSH limits (80-byte
+witness items, `-maxscriptsize`), which these witnesses exceed. None of the
+scripts above is one of those templates, so under that policy the commitment,
+HTLC and closing transactions of this channel type do not relay, and confirm
+only if a miner includes them directly. That is enough to test the channel on
+regtest, and not for anything else: relay needs #531's policy to admit these
+scripts, either by listing them or by a rule that bounds a witness script by
+the `PQCHECK`s it contains.
+
+### Requirements
+
+A node:
+  - MUST NOT include `option_pq_hybrid` in a `channel_type` it sends, or
+    accept one that includes it, unless `OP_CHECKSIGPQVERIFY` is in force for
+    the next block on the chain identified by `chain_hash`, and both nodes set
+    `option_pq_hybrid` and `option_simple_close` in `init`.
+  - MUST NOT send `closing_signed` for such a channel.
+  - MUST retain the channel type, its Falcon-512 keys and the peer's Falcon-512
+    keys and key hashes for as long as it may have to spend an output of the
+    channel.
+
+A node signing for a channel with `option_pq_hybrid`:
+  - MUST make, next to every secp256k1 signature it makes for an output
+    described above, a Falcon-512 signature with the matching key, over the
+    same transaction and with the same hash type.
+  - MUST sign HTLC transactions with `SIGHASH_ALL`, adding
+    `SIGHASH_UNIFIED` where `option_unified_sigs` applies.
+
+A node receiving a Falcon-512 signature for a channel with `option_pq_hybrid`:
+  - MUST check it as `OP_CHECKSIGPQVERIFY` would in the script it is meant for,
+    and treat a signature that fails as it would a secp256k1 signature that
+    fails in the same message.
+
+### Rationale (option_pq_hybrid)
+
+**Hybrid rather than Falcon-512 alone.** Falcon is much younger than
+secp256k1, and FIPS 206 (FN-DSA), its NIST standard, has not been published
+yet. Requiring both signatures keeps today's security if Falcon-512 turns out
+to be weaker than expected, and adds post-quantum protection if it holds. It
+is also what makes the channel safe before activation, when `PQCHECK` checks
+nothing. The secp256k1 checks cost 35 bytes of script and about 74 bytes of
+witness each, which is small next to a Falcon-512 check.
+
+**Falcon-512 rather than SLH-DSA-SHA2-128s.** An SLH-DSA-SHA2-128s signature is
+7856 bytes. Eight of them fill a 65535-byte message, so `commitment_signed`
+could carry signatures for at most seven HTLCs, and each spend would weigh
+about four times as much as with Falcon-512 (2105 against 526 vbytes per
+input in #531). Its signing is also slow for something done on every update
+(#531 does not measure signing). It remains a candidate for keys that sign
+rarely, which no key in this channel type is.
+
+**Revocation.** Today the revocation path depends on the secp256k1 key tweak:
+only after the per-commitment secret is revealed can the peer compute the
+revocation private key. Someone who can compute secp256k1 private keys from
+public keys can compute that key at any time, so the tweak gives no
+post-quantum protection. The revocation paths therefore require three things:
+- a preimage of `local_pq_revocation_lock`, which the peer learns only when the
+  commitment transaction is revoked. This is what makes the path usable only
+  after revocation if secp256k1 is broken;
+- a Falcon-512 signature with the peer's `pq_revocation_pubkey`, so that only
+  the peer can use the path, even though the owner of the commitment
+  transaction knows the preimage;
+- a secp256k1 signature with `revocationpubkey`, which keeps today's
+  protection in full if Falcon-512 is broken, and is the secp256k1 half of the
+  hybrid check.
+
+If secp256k1 is broken, someone holding all the secp256k1 private keys still
+cannot use a revocation path without the preimage and the peer's Falcon-512
+key; if Falcon-512 is broken, the path is as safe as today's. Both cases need
+SHA256 to hold, as payment hashes already do.
+
+The preimages come from a separate series rather than from
+`per_commitment_secret`, because each `per_commitment_secret` has a public
+point, `per_commitment_point`, sent to the peer ahead of time. Someone able to
+compute secp256k1 private keys could get the secret from the point before the
+commitment transaction is revoked, and with it any preimage derived from it.
+For the same reason the seed must not be computable from any secret whose
+secp256k1 public key is known to others. Using the shachain algorithm for the
+new series keeps the receiver's storage constant, and needs no new
+cryptography: it is SHA256 only.
+
+The cost of the hash lock is 35 bytes in each script with a revocation path,
+33 bytes of witness on a penalty path only, 68 bytes in each `revoke_and_ack`,
+and a second compact secret store of 49 entries. A Falcon-512 key pair per
+commitment, with the private key revealed on revocation, would be the direct
+analogue of the revocation key, but it needs a key generation per update, a
+1281-byte private key per revocation, and storage that grows with every
+revoked commitment.
+
+**Static post-quantum keys.** Falcon-512 keys cannot be derived per commitment
+like secp256k1 keys, so the same keys appear in every spend of a channel. That
+links those spends to each other, which the funding outpoint already does.
+Keys are not reused across channels.
+
+**Only key hashes in scripts, and only two keys sent whole.** A Falcon-512 key
+is 897 bytes, more than three pushes under RDTS, so scripts commit to
+`SHA256(pk)`, as the templates in #531 do. The peer never verifies signatures
+made with `pq_payment_pubkey`, `pq_delayed_payment_pubkey` or
+`pq_revocation_pubkey`, so it only needs their hashes to build the scripts.
+
+**SHA256 for the payment hash lock.** The scripts check `SHA256(preimage)`
+against `payment_hash` rather than `RIPEMD160(payment_hash)`. A 160-bit hash
+gives about 80 bits of security against a quantum search for a preimage,
+which would let a node claim an HTLC without the real preimage; a 256-bit
+hash gives about 128. It costs 12 bytes per HTLC script.
+
+**Explicit branch selectors.** The scripts choose their spending path with
+`OP_IF` on a witness item, rather than with `OP_DUP OP_HASH160` on a key and
+`OP_SIZE` on the next item as today. Each path now has two signature checks,
+and explicit selectors are easier to check, at a cost of one or two witness
+bytes.
+
+**The anchors have a Falcon-512 check too.** The anchors are the only way to
+bump the fee of a commitment transaction: `to_remote` and the HTLC outputs
+have a one-block delay and HTLC transactions cannot be bumped. The peer knows
+both secp256k1 funding keys from the opening messages, so with a
+secp256k1-only anchor, someone able to compute those private keys could spend
+the victim's anchor in a large low-feerate child, keep the commitment
+transaction from confirming until an HTLC's `cltv_expiry` has passed, and then
+take that HTLC through its timeout path. That would turn a fee-bumping
+weakness into a loss of funds, so the anchor's owner path needs the owner's
+Falcon-512 funding key as well. The check adds about 1700 bytes of witness,
+paid only when the anchor is used. The 16-block path for anyone is unchanged:
+it only exists once the commitment transaction has confirmed.
+
+**Not `option_anchors`.** `option_anchors` means zero-fee HTLC transactions
+signed `SIGHASH_SINGLE|SIGHASH_ANYONECANPAY`, and several requirements in
+BOLT #2, BOLT #3 and BOLT #5 depend on that, such as the guidance on
+`feerate_per_kw` and the dust exposure checks on `update_fee`. Since HTLC
+transactions here pay their own fee, those requirements apply to this channel
+type as they do to a channel without anchors, so it does not include the bit.
+
+**HTLC transactions pay their own fee.** With `option_anchors`, the HTLC
+signature a node receives is `SIGHASH_SINGLE|SIGHASH_ANYONECANPAY`, so that the
+broadcaster can add inputs for the fee. #531 only accepts `SIGHASH_ALL` for
+Falcon-512, so HTLC transactions here are complete transactions that pay their
+fee from the HTLC amount, as they did before anchors, and cannot be bumped.
+At 1 sat/vbyte an HTLC-timeout transaction pays about 1050 satoshis, at 10
+sat/vbyte about 10500, and HTLCs below that plus `dust_limit_satoshis` are
+trimmed. `max_dust_htlc_exposure_msat` bounds what that exposes.
+
+**Private channels only.** Gossip checks that a channel's funding output is the
+2-of-2 of the two `bitcoin_key`s in `channel_announcement`, which cannot be
+rebuilt from those keys here, and the announcement would publish the
+secp256k1 funding keys. Announcing these channels needs gossip changes that
+are not part of this proposal. Unannounced channels still forward payments
+through route hints and blinded paths.
+
+**Reestablishing.** A node that has lost state learns it from
+`your_last_per_commitment_secret` in `channel_reestablish`, and then must not
+broadcast its commitment transaction. Someone able to compute secp256k1 private
+keys could compute that secret for a commitment the node has not revoked yet,
+from the `per_commitment_point` it already sent, and so make the node believe
+it has fallen behind. Requiring `your_last_pq_per_commitment_secret` as well
+closes that, since a `pq_per_commitment_secret` has no public point.
+
+**What this does not cover.** The peer connection (BOLT #8) and onion routing
+(BOLT #4) rely on secp256k1 Diffie-Hellman, and would need a post-quantum key
+exchange such as ML-KEM; an attacker recording traffic today could decrypt it
+later. The connection also authenticates the peer with its secp256k1 node key
+alone, so someone able to compute that key could impersonate a node and hand
+over its own `pq_channel_keys` when a channel is opened; node announcements
+and invoices are signed with the same key. The protection described here holds
+for channels whose keys were exchanged before such an attack is possible, or
+over a connection authenticated some other way. Gossip, splicing, `zero_fee_commitments` and simple taproot channels
+are not covered either: tapscript cannot use `OP_CHECKSIGPQVERIFY`, and a
+taproot output exposes a secp256k1 output key. MuSig2 and PTLCs have no
+post-quantum equivalent here. Hash locks and the shachain storage are already
+SHA256-only.
+
+### Open Questions
+
+- Relay policy: #531 would need to admit the scripts above (see
+  [Relay Policy](#relay-policy-option_pq_hybrid)).
+- Fee bumping of HTLC transactions: `SIGHASH_SINGLE|SIGHASH_ANYONECANPAY` for
+  Falcon-512 in #531 would bring back zero-fee HTLC transactions; an anchor
+  output on each HTLC transaction would work without changing #531, at 43
+  bytes and 330 satoshis per HTLC transaction.
+- The limit of 39 HTLCs in each direction could instead be lifted by splitting
+  the HTLC signatures over several messages.
+- FIPS 206: when it is published, Falcon-512 in #531 is expected to become
+  FN-DSA-512 under a new algorithm number, and this channel type would follow,
+  with a new bit or a version field.
+- Key generation from a backup: a node that loses its channel state needs
+  `pq_payment_pubkey` to spend its `to_remote` output, as it needs
+  `payment_basepoint` today. Regenerating it needs a per-channel derivation
+  that does not depend on that state, which is not specified here, and
+  Falcon-512 key generation is deterministic from its seed in the round-3
+  code but FIPS 206 may specify it differently.
+- Falcon-512 signing time, and constant-time signing implementations, are not
+  covered by the measurements in #531.
+- Splicing: each splice would need new `pq_funding_pubkey`s and Falcon-512
+  signatures in `tx_signatures` for the shared input.
+- How the second series of secrets relates to `option_independent_secrets`
+  (lightning-blake2b/bolts#17), if both apply.
+- Watchtowers need the Falcon-512 penalty signature, about 1.7 kB more per
+  revoked commitment and output, and the `pq_per_commitment_secret`.
+- Test vectors: Falcon-512 signing is randomized, so vectors need a fixed
+  signing seed.
 
 # Keys
 

@@ -734,6 +734,15 @@ the funding transaction and both versions of the commitment transaction.
     1. type: 1 (`channel_type`)
     2. data:
         * [`...*byte`:`type`]
+    1. type: 519 (`pq_channel_keys`)
+    2. data:
+        * [`897*byte`:`pq_funding_pubkey`]
+        * [`897*byte`:`pq_htlc_pubkey`]
+        * [`sha256`:`pq_payment_key_hash`]
+        * [`sha256`:`pq_delayed_payment_key_hash`]
+        * [`sha256`:`pq_revocation_key_hash`]
+        * [`sha256`:`first_pq_revocation_lock`]
+        * [`sha256`:`second_pq_revocation_lock`]
 
 The `chain_hash` value denotes the exact blockchain that the opened channel will
 reside within. This is usually the genesis hash of the respective blockchain.
@@ -796,6 +805,11 @@ The `shutdown_scriptpubkey` allows the sending node to commit to where
 funds will go on mutual close, which the remote node should enforce
 even if a node is compromised later.
 
+`pq_channel_keys` carries the sender's Falcon-512 keys, or their `SHA256`,
+and the `SHA256` of its first two `pq_per_commitment_secret`s, for a channel
+with `option_pq_hybrid`, as described in
+[BOLT #3](03-transactions.md#hybrid-post-quantum-channels).
+
 The `option_support_large_channel` is a feature used to let everyone 
 know this node will accept `funding_satoshis` greater than or equal to 2^24.
 Since it's broadcast in the `node_announcement` message other nodes can use it to identify peers 
@@ -812,6 +826,7 @@ The currently defined basic types are:
   - `option_static_remotekey` (bit 12)
   - `option_anchors` and `option_static_remotekey` (bits 22 and 12)
   - `zero_fee_commitments` (bit 40)
+  - `option_pq_hybrid` and `option_static_remotekey` (bits 518 and 12)
 
 Each basic type has the following variations allowed:
   - `option_scid_alias` (bit 46)
@@ -848,6 +863,11 @@ The sending node:
         - MUST NOT send `channel_type` with the `option_scid_alias` bit set.
       - if it follows the BLAKE2b proof of work rules:
         - MUST include `option_unified_sigs`.
+      - if `channel_type` includes `option_pq_hybrid`:
+        - MUST include `pq_channel_keys`, as specified in
+          [BOLT #3](03-transactions.md#post-quantum-keys).
+        - MUST set `announce_channel` to `false` (`0`).
+        - MUST set `max_accepted_htlcs` to 39 or less.
 
 The sending node SHOULD:
   - set `to_self_delay` sufficient to ensure the sender can irreversibly spend a commitment transaction output, in case of misbehavior by the receiver.
@@ -898,6 +918,18 @@ are not valid secp256k1 pubkeys in compressed format.
   - the `channel_type` is not suitable.
   - the `channel_type` includes `option_zeroconf` and it does not trust the sender to open an unconfirmed channel.
   - it follows the BLAKE2b proof of work rules and the `channel_type` does not include `option_unified_sigs`.
+  - `channel_type` includes `option_pq_hybrid` and:
+    - `OP_CHECKSIGPQVERIFY` is not in force for the next block on the chain
+      (see [BOLT #3](03-transactions.md#hybrid-post-quantum-channels)).
+    - either node did not set `option_pq_hybrid` or `option_simple_close` in
+      `init`.
+    - `pq_channel_keys` is missing, or `pq_funding_pubkey` or `pq_htlc_pubkey`
+      is not a valid Falcon-512 public key (see
+      [BOLT #3](03-transactions.md#post-quantum-keys)).
+    - the `SHA256` of any key, or any key hash, in `pq_channel_keys` equals
+      that of one of its own keys for the channel.
+    - `announce_channel` is `true` (`1`).
+    - `max_accepted_htlcs` is greater than 39.
 
 The receiving node MUST NOT:
   - consider funds received, using `push_msat`, to be received until the funding transaction has reached sufficient depth.
@@ -974,6 +1006,15 @@ funding transaction and both versions of the commitment transaction.
     1. type: 1 (`channel_type`)
     2. data:
         * [`...*byte`:`type`]
+    1. type: 519 (`pq_channel_keys`)
+    2. data:
+        * [`897*byte`:`pq_funding_pubkey`]
+        * [`897*byte`:`pq_htlc_pubkey`]
+        * [`sha256`:`pq_payment_key_hash`]
+        * [`sha256`:`pq_delayed_payment_key_hash`]
+        * [`sha256`:`pq_revocation_key_hash`]
+        * [`sha256`:`first_pq_revocation_lock`]
+        * [`sha256`:`second_pq_revocation_lock`]
 
 #### Requirements
 
@@ -1000,6 +1041,9 @@ The receiver:
     - MUST fail the channel.
   - if `channel_type` does not match the `channel_type` from `open_channel`:
     - MUST fail the channel.
+  - if `channel_type` includes `option_pq_hybrid`:
+    - MUST fail the channel if `pq_channel_keys` is missing, or if it fails any
+      of the checks `open_channel` requires of it.
 
 Other fields have the same requirements as their counterparts in `open_channel`.
 
@@ -1015,6 +1059,13 @@ signature, via `funding_signed`, it will broadcast the funding transaction.
     * [`sha256`:`funding_txid`]
     * [`u16`:`funding_output_index`]
     * [`signature`:`signature`]
+    * [`funding_created_tlvs`:`tlvs`]
+
+1. `tlv_stream`: `funding_created_tlvs`
+2. types:
+    1. type: 519 (`pq_signature`)
+    2. data:
+        * [`...*byte`:`sig`]
 
 #### Requirements
 
@@ -1024,6 +1075,9 @@ The sender MUST set:
     - and MUST NOT broadcast this transaction.
   - `funding_output_index` to the output number of that transaction that corresponds the funding transaction output, as defined in [BOLT #3](03-transactions.md#funding-transaction-output).
   - `signature` to the valid signature using its `funding_pubkey` for the initial commitment transaction, as defined in [BOLT #3](03-transactions.md#commitment-transaction).
+  - if `channel_type` includes `option_pq_hybrid`, `pq_signature` to the
+    valid Falcon-512 signature using its `pq_funding_pubkey` for the same
+    transaction, without the hash type byte.
 
 The sender:
   - when creating the funding transaction:
@@ -1032,6 +1086,10 @@ The sender:
 
 The recipient:
   - if `signature` is incorrect OR non-compliant with LOW-S-standard rule<sup>[LOWS](https://github.com/bitcoin/bitcoin/pull/6769)</sup>:
+    - MUST send a `warning` and close the connection, or send an
+      `error` and fail the channel.
+  - if `channel_type` includes `option_pq_hybrid` and `pq_signature` is
+    missing or incorrect:
     - MUST send a `warning` and close the connection, or send an
       `error` and fail the channel.
 
@@ -1056,6 +1114,13 @@ This message introduces the `channel_id` to identify the channel. It's derived f
 2. data:
     * [`channel_id`:`channel_id`]
     * [`signature`:`signature`]
+    * [`funding_signed_tlvs`:`tlvs`]
+
+1. `tlv_stream`: `funding_signed_tlvs`
+2. types:
+    1. type: 519 (`pq_signature`)
+    2. data:
+        * [`...*byte`:`sig`]
 
 #### Requirements
 
@@ -1065,9 +1130,15 @@ Both peers:
 The sender MUST set:
   - `channel_id` by exclusive-OR of the `funding_txid` and the `funding_output_index` from the `funding_created` message.
   - `signature` to the valid signature, using its `funding_pubkey` for the initial commitment transaction, as defined in [BOLT #3](03-transactions.md#commitment-transaction).
+  - if `channel_type` includes `option_pq_hybrid`, `pq_signature` as in
+    `funding_created`.
 
 The recipient:
   - if `signature` is incorrect OR non-compliant with LOW-S-standard rule<sup>[LOWS](https://github.com/bitcoin/bitcoin/pull/6769)</sup>:
+    - MUST send a `warning` and close the connection, or send an
+      `error` and fail the channel.
+  - if `channel_type` includes `option_pq_hybrid` and `pq_signature` is
+    missing or incorrect:
     - MUST send a `warning` and close the connection, or send an
       `error` and fail the channel.
   - MUST NOT broadcast the funding transaction before receipt of a valid `funding_signed`.
@@ -1268,6 +1339,15 @@ This message initiates the v2 channel establishment workflow.
    2. data:
         * [`...*byte`:`type`]
    1. type: 2 (`require_confirmed_inputs`)
+   1. type: 519 (`pq_channel_keys`)
+   2. data:
+       * [`897*byte`:`pq_funding_pubkey`]
+       * [`897*byte`:`pq_htlc_pubkey`]
+       * [`sha256`:`pq_payment_key_hash`]
+       * [`sha256`:`pq_delayed_payment_key_hash`]
+       * [`sha256`:`pq_revocation_key_hash`]
+       * [`sha256`:`first_pq_revocation_lock`]
+       * [`sha256`:`second_pq_revocation_lock`]
 
 Rationale and Requirements are the same as for [`open_channel`](#the-open_channel-message),
 with the following additions.
@@ -1364,6 +1444,15 @@ acceptance of the new channel.
    2. data:
         * [`...*byte`:`type`]
    1. type: 2 (`require_confirmed_inputs`)
+   1. type: 519 (`pq_channel_keys`)
+   2. data:
+       * [`897*byte`:`pq_funding_pubkey`]
+       * [`897*byte`:`pq_htlc_pubkey`]
+       * [`sha256`:`pq_payment_key_hash`]
+       * [`sha256`:`pq_delayed_payment_key_hash`]
+       * [`sha256`:`pq_revocation_key_hash`]
+       * [`sha256`:`first_pq_revocation_lock`]
+       * [`sha256`:`second_pq_revocation_lock`]
 
 Rationale and Requirements are the same as listed above,
 for [`accept_channel`](#the-accept_channel-message) with the following
@@ -1739,6 +1828,8 @@ The sending node:
   - MUST NOT send `splice_init` if it has previously sent `shutdown`.
   - MUST NOT send `splice_init` if it follows the BLAKE2b proof of work rules
     and the channel's `channel_type` does not include `option_unified_sigs`.
+  - MUST NOT send `splice_init` if the channel's `channel_type` includes
+    `option_pq_hybrid`.
   - MUST set `funding_feerate_perkw` to the feerate for the splice transaction.
   - If it is splicing funds out of the channel:
     - MUST set `funding_contribution_satoshis` to a negative value matching
@@ -1775,6 +1866,8 @@ The receiving node:
       and fail the channel.
   - If it follows the BLAKE2b proof of work rules and the channel's
     `channel_type` does not include `option_unified_sigs`:
+    - MUST respond with `tx_abort`.
+  - If the channel's `channel_type` includes `option_pq_hybrid`:
     - MUST respond with `tx_abort`.
   - If it accepts the splice attempt:
     - MUST respond with `splice_ack`.
@@ -2358,6 +2451,15 @@ which allows increasing the fees and changing the output script.
     1. type: 3 (`closer_and_closee_outputs`)
     2. data:
         * [`signature`:`sig`]
+    1. type: 519 (`pq_closer_output_only`)
+    2. data:
+        * [`...*byte`:`pq_sig`]
+    1. type: 521 (`pq_closee_output_only`)
+    2. data:
+        * [`...*byte`:`pq_sig`]
+    1. type: 523 (`pq_closer_and_closee_outputs`)
+    2. data:
+        * [`...*byte`:`pq_sig`]
 
 #### Requirements
 
@@ -2398,6 +2500,10 @@ The sender of `closing_complete` (aka. "the closer"):
     - `closer_output_only`: closing transaction with only the local ("closer") output.
     - `closee_output_only`: closing transaction with only the remote ("closee") output.
     - `closer_and_closee_outputs`: closing transaction with both the closer and closee outputs.
+  - if the channel's `channel_type` includes `option_pq_hybrid`:
+    - MUST set, for each of those fields it sets, the `pq_` field of the same
+      name to the valid Falcon-512 signature using its `pq_funding_pubkey` of
+      the same transaction, without the hash type byte.
   - If it wants to send another `closing_complete` (e.g. with a different `fee_satoshis` or `closer_scriptpubkey`):
     - MUST wait until it has received `closing_sig` first.
     - SHOULD close the connection if it doesn't receive `closing_sig`.
@@ -2449,6 +2555,18 @@ The receiver of `closing_sig`:
   - otherwise:
     - MUST broadcast the corresponding closing transaction.
   - MAY send another `closing_complete` (e.g. with a different `fee_satoshis` or `closer_scriptpubkey`).
+
+If the channel's `channel_type` includes `option_pq_hybrid`, each signature
+field above comes with its `pq_` field, and the requirements above apply to
+the two as one field: for example, `closing_sig` contains exactly one
+signature field and its `pq_` field. In addition:
+  - the sender of `closing_sig` MUST set the `pq_` field matching the
+    signature field it sets.
+  - a receiver of `closing_complete` or `closing_sig`:
+    - if a signature field it uses is not accompanied by its `pq_` field, or
+      that Falcon-512 signature is not valid for the same transaction:
+      - MUST either send a `warning` and close the connection, or send an
+        `error` and fail the channel.
 
 ### Rationale
 
@@ -2886,8 +3004,8 @@ A sending node:
       transaction, it cannot pay the fee for either the local or remote commitment
       transaction at the current `feerate_per_kw` while maintaining its channel
       reserve (see [Updating Fees](#updating-fees-update_fee)).
-      - if `option_anchors` applies to this commitment transaction and the sending
-      node is the funder:
+      - if `option_anchors` or `option_pq_hybrid` applies to this commitment
+      transaction and the sending node is the funder:
         - MUST be able to additionally pay for `to_local_anchor` and
         `to_remote_anchor` above its reserve.
       - SHOULD NOT offer `amount_msat` if, after adding that HTLC to its commitment
@@ -3195,6 +3313,17 @@ sign the resulting transaction (as defined in [BOLT #3](03-transactions.md)), an
    1. type: 1 (`funding_txid`)
    2. data:
      * [`sha256`:`funding_txid`]
+   1. type: 519 (`pq_signature`)
+   2. data:
+     * [`...*byte`:`sig`]
+   1. type: 521 (`pq_htlc_signatures`)
+   2. data:
+     * [`...*pq_htlc_signature`:`sigs`]
+
+1. subtype: `pq_htlc_signature`
+2. data:
+    * [`u16`:`len`]
+    * [`len*byte`:`sig`]
 
 #### Requirements
 
@@ -3211,6 +3340,15 @@ fee changes).
     to the ordering of the commitment transaction (see [BOLT #3](03-transactions.md#transaction-input-and-output-ordering)).
   - MUST set `funding_txid` to the funding transaction spent by this commitment
     transaction.
+  - if the channel's `channel_type` includes `option_pq_hybrid`:
+    - MUST set `pq_signature` to the Falcon-512 signature using its
+      `pq_funding_pubkey` for the commitment transaction, and
+      `pq_htlc_signatures` to one Falcon-512 signature using its
+      `pq_htlc_pubkey` for every HTLC transaction, in the same order as
+      `htlc_signature`, all without the hash type byte (see
+      [BOLT #3](03-transactions.md#hybrid-post-quantum-channels)).
+    - if `num_htlcs` is 0, MUST include `pq_htlc_signatures` with a
+      zero-length value.
   - if it has not recently received a message from the remote node:
       - SHOULD use `ping` and await the reply `pong` before sending `commitment_signed`.
   - If there are `N` pending splice transactions (with `N` greater than `0`):
@@ -3233,6 +3371,13 @@ A receiving node:
       - MUST send a `warning` and close the connection, or send an
         `error` and fail the channel.
   - if any `htlc_signature` is not valid for the corresponding HTLC transaction OR non-compliant with LOW-S-standard rule <sup>[LOWS](https://github.com/bitcoin/bitcoin/pull/6769)</sup>:
+    - MUST send a `warning` and close the connection, or send an
+      `error` and fail the channel.
+  - if the channel's `channel_type` includes `option_pq_hybrid`, and
+    `pq_signature` is missing or not valid for its local commitment
+    transaction, or `pq_htlc_signatures` is missing or does not hold exactly
+    `num_htlcs` signatures, or any of them is not valid for the corresponding
+    HTLC transaction:
     - MUST send a `warning` and close the connection, or send an
       `error` and fail the channel.
   - If there are pending splice transactions and the sending node did not
@@ -3304,6 +3449,14 @@ The description of key derivation is in [BOLT #3](03-transactions.md#key-derivat
    * [`channel_id`:`channel_id`]
    * [`32*byte`:`per_commitment_secret`]
    * [`point`:`next_per_commitment_point`]
+   * [`revoke_and_ack_tlvs`:`tlvs`]
+
+1. `tlv_stream`: `revoke_and_ack_tlvs`
+2. types:
+   1. type: 519 (`pq_revocation`)
+   2. data:
+     * [`32*byte`:`pq_per_commitment_secret`]
+     * [`sha256`:`next_pq_revocation_lock`]
 
 #### Requirements
 
@@ -3312,11 +3465,20 @@ A sending node:
   the previous commitment transaction.
   - MUST set `next_per_commitment_point` to the values for its next commitment
   transaction.
+  - if the channel's `channel_type` includes `option_pq_hybrid`:
+    - MUST set `pq_per_commitment_secret` to the `pq_per_commitment_secret` of
+      the previous commitment transaction, and `next_pq_revocation_lock` to the
+      `pq_revocation_lock` for the same commitment number as
+      `next_per_commitment_point`.
   - MUST send a single `revoke_and_ack` message, even if it is responding to
   a batch of `commitment_signed` messages.
 
 A receiving node:
   - if `per_commitment_secret` is not a valid secret key or does not generate the previous `per_commitment_point`:
+    - MUST send an `error` and fail the channel.
+  - if the channel's `channel_type` includes `option_pq_hybrid`, and
+    `pq_revocation` is missing or the `SHA256` of `pq_per_commitment_secret`
+    is not the previous `pq_revocation_lock`:
     - MUST send an `error` and fail the channel.
   - if the `per_commitment_secret` was not generated by the protocol in [BOLT #3](03-transactions.md#per-commitment-secret-requirements):
     - MAY send a `warning` and close the connection, or send an
@@ -3471,6 +3633,9 @@ messages are), they are independent of requirements here.
     2. data:
         * [`sha256`:`my_current_funding_locked_txid`]
         * [`byte`:`retransmit_flags`]
+    1. type: 519 (`your_last_pq_per_commitment_secret`)
+    2. data:
+        * [`32*byte`:`secret`]
 
 `next_commitment_number`: A commitment number is a 48-bit
 incrementing counter for each commitment transaction; counters
@@ -3538,6 +3703,10 @@ The sending node:
     - MUST set `your_last_per_commitment_secret` to all zeroes
   - otherwise:
     - MUST set `your_last_per_commitment_secret` to the last `per_commitment_secret` it received
+  - if the channel's `channel_type` includes `option_pq_hybrid`:
+    - MUST include `your_last_pq_per_commitment_secret`, set to all zeroes if
+      `next_revocation_number` equals 0, and otherwise to the last
+      `pq_per_commitment_secret` it received.
   - if it has sent `commitment_signed` for an interactive transaction construction but
     it has not received `tx_signatures`:
     - MUST include the `next_funding` TLV.
@@ -3600,6 +3769,10 @@ A node:
 
  A receiving node:
   - MUST ignore `my_current_per_commitment_point`, but MAY require it to be a valid point.
+  - if the channel's `channel_type` includes `option_pq_hybrid`:
+    - MUST treat `your_last_per_commitment_secret` as correct, in the
+      requirements below, only if `your_last_pq_per_commitment_secret` is also
+      correct for the same commitment number.
   - if `next_revocation_number` is greater than expected above, AND
     `your_last_per_commitment_secret` is correct for that
     `next_revocation_number` minus 1:

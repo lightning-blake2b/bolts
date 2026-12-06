@@ -542,6 +542,15 @@ A local node:
   using the revocation private key.
   - SHOULD extract the payment preimage from the transaction input witness, if
   it's not already known.
+  - if `option_pq_hybrid` applies:
+    - spends "using the revocation private key" above also need the
+      `pq_per_commitment_secret` of the revoked commitment transaction and a
+      Falcon-512 signature with its `pq_revocation_pubkey`, as given in
+      [BOLT #3](03-transactions.md#hybrid-post-quantum-channels).
+    - the payment preimage is a different witness item than without the
+      option: counting from 0 at the bottom of the stack, item 0 when the
+      remote node spends an offered HTLC output with it, and item 8 in an
+      HTLC-success transaction.
   - if `SIGHASH_SINGLE|SIGHASH_ANYONECANPAY` is used for HTLC transactions
   (i.e. `option_anchors` or `zero_fee_commitments` applies):
     - MAY use a single transaction to *resolve* all the outputs.
