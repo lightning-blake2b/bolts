@@ -432,14 +432,13 @@ A node signing for a channel with `option_unified_sigs`:
     signer alone.
 
 The [simple taproot channel types](bolt-simple-taproot.md) have no signing
-procedure for `option_unified_sigs`. A MuSig2 partial signature exchanged by
-the peers has no hash type field. Opting in would require the peers to sign
-the unified digest and append the hash type byte to the final signature in
-the witness. The peer's signature on a second-stage HTLC transaction already
-uses `SIGHASH_SINGLE|SIGHASH_ANYONECANPAY`. Since
+procedure for `option_unified_sigs`: the bit is not yet defined for MuSig2. A
+MuSig2 partial signature exchanged by the peers has no hash type field. Opting
+in would require the peers to sign the unified digest and append the hash type
+byte to the final signature in the witness. Since
 [BOLT #2](02-peer-protocol.md#the-open_channel-message) requires
 `option_unified_sigs` on new channels after activation, nodes following the
-BLAKE2b rules cannot open either simple taproot channel type.
+BLAKE2b rules cannot open either simple taproot channel type until it is.
 
 ### Spends only this node signs
 
