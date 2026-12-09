@@ -530,8 +530,15 @@ The origin node:
     - MUST set the `direction` bit of `channel_flags` to 1.
   - MUST set `htlc_maximum_msat` to the maximum value it will send through this channel for a single HTLC.
     - MUST set this to less than or equal to the channel capacity.
-    - MUST set this to less than or equal to `max_htlc_value_in_flight_msat` it received from the peer.
+    - MUST set this to less than or equal to its sending cap for the channel, the total value its offered HTLCs are kept within (see [BOLT #2](02-peer-protocol.md#the-splice_locked-message)), at the time it creates the message.
     - MUST set this to greater than or equal to `htlc_minimum_msat`.
+    - For example, suppose the sending cap stays at 2,000,000 sat and the
+      node limits a single HTLC to 1,500,000 sat. With a capacity of
+      1,000,000 sat and no other limits, `htlc_maximum_msat` is 1,000,000,000.
+      After a splice raises capacity to 2,000,000 sat, the next
+      `channel_update` advertises 1,500,000,000 msat. If the node instead
+      limits a single HTLC to 750,000 sat throughout, both updates advertise
+      750,000,000 msat.
   - MUST set `must_be_one` in `message_flags` to 1.
   - MUST set bits in `channel_flags` and `message_flags` that are not assigned a meaning to 0.
   - MAY create and send a `channel_update` with the `disable` bit set to 1, to
