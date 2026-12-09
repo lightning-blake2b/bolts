@@ -16,5 +16,11 @@
     "expected_blake2b_reader_action": "must_not_respond",
     "bolt12": "lno1psqsy93pqthvwfzadd7jejes8q9lhc4rvjxd022zv5l44g6qah82ru5rdpnpj",
     "tlv_hex": "0c0102162102eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619"
+  },
+  {
+    "description": "Offer with bit 513 set and bit 512 clear",
+    "expected_blake2b_reader_action": "may_request_invoice",
+    "bolt12": "lno1p3qsyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpvggzamrjghtt05kvkvpcp0a79gmy3nt6jsn98ad2xs8de6sl9qmgvcvs",
+    "tlv_hex": "0c410200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000162102eec7245d6b7d2ccb30380bfbe2a3648cd7a942653f5aa340edcea1f283686619"
   }
 ]
