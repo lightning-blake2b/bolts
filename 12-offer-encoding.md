@@ -259,7 +259,7 @@ A writer of an offer:
   - if it supports bolt12 offer features:
     - MUST set `offer_features`.`features` to the bitmap of bolt12 features.
   - if it follows the BLAKE2b proof of work rules:
-    - MUST set `option_blake2b` in `offer_features`.
+    - MUST set bit 512 (`option_blake2b`) in `offer_features`.
   - if the offer expires:
     - MUST set `offer_absolute_expiry` `seconds_from_epoch` to the number of seconds
       after midnight 1 January 1970, UTC that invoice_request should not be
@@ -301,8 +301,8 @@ A reader of an offer:
   - otherwise: (`offer_chains` is set):
     - if the node does not accept invoices for at least one of the `chains`:
       - MUST NOT respond to the offer
-  - if it follows the BLAKE2b proof of work rules and `offer_features` does
-    not set `option_blake2b`:
+  - if it follows the BLAKE2b proof of work rules and neither bit 512 nor
+    bit 513 (`option_blake2b`) is set in `offer_features`:
     - MUST NOT respond to the offer.
   - if `offer_amount` is set and `offer_description` is not set:
     - MUST NOT respond to the offer.
@@ -331,6 +331,12 @@ A reader of an offer:
     - MAY send more than one invoice request onion message at once.
 
 ## Rationale
+
+Setting the required bit (512) prevents readers that do not understand
+`option_blake2b` from responding. A BLAKE2b reader recognizes either bit
+of the pair. The minimal offer in [offers-test.json](bolt12/offers-test.json)
+is valid as an encoding, but a BLAKE2b reader must not respond because it
+contains neither bit. See the [BLAKE2b reader examples](bolt12/blake2b-offer-reader-test.json).
 
 The entire offer is reflected in the invoice_request, both for
 completeness (so all information will be returned in the invoice), and
