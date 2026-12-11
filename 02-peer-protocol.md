@@ -3624,17 +3624,20 @@ A node:
             rather than risk broadcasting a revoked commitment). It still
             handles any commitment transaction its peer broadcasts, as
             [BOLT #5](05-onchain.md) requires.
-          - MUST keep the `next_revocation_number` and
-            `your_last_per_commitment_secret` it received, even if it fails the
-            channel meanwhile, and check them once it can:
-            - if `your_last_per_commitment_secret` is correct for that
-              `next_revocation_number` minus 1:
+          - MUST keep each `next_revocation_number` and
+            `your_last_per_commitment_secret` it receives in this case, from
+            every reconnection, even if it fails the channel meanwhile, and
+            check them once it can:
+            - if any `your_last_per_commitment_secret` it kept is correct for
+              its `next_revocation_number` minus 1:
               - MUST NOT broadcast its commitment transaction, as above.
               - SHOULD send an `error` to request the peer to fail the
                 channel, as above, if it has not failed it already.
             - otherwise:
-              - SHOULD fail the channel, if it has not already, and broadcast
-                its latest commitment transaction.
+              - SHOULD fail the channel, if it has not already, and, unless it
+                knows or assumes its channel state is outdated (see
+                [BOLT #5](05-onchain.md#failing-a-channel)), broadcast its
+                latest commitment transaction.
         - otherwise (a node meeting the requirements of
           [BOLT #3](03-transactions.md#independent-per-commitment-secrets)
           only gets here after losing the means to check for good, such as a
@@ -3653,21 +3656,20 @@ A node:
     - otherwise, if `your_last_per_commitment_secret` does not match the
       expected values:
       - SHOULD send an `error` and fail the channel.
-  - if `option_independent_secrets` applies to the channel, AND it meets the
-    requirements of
-    [BOLT #3](03-transactions.md#independent-per-commitment-secrets) for a
-    node whose secrets several signers generate, or whose funding key they
-    hold shares of:
+  - if `option_independent_secrets` applies to the channel, AND several
+    signers generate its secrets or hold shares of its funding key, AND each
+    of them keeps its records of the commitment transactions it has helped
+    revoke or sign where restoring it, or the whole node, cannot roll them
+    back, and signs no commitment transaction it has revoked, whatever the
+    node's own records say:
     - MAY, wherever the requirements above for a node that cannot check
       `your_last_per_commitment_secret` say it MUST NOT broadcast its
       commitment transaction, including while it cannot check only for now,
       instead fail the channel, broadcasting the latest commitment
       transaction it has not revoked that enough of its signers can sign.
-      Its signers keep their records of what they have revoked where a
-      restore cannot roll them back, and sign no commitment transaction they
-      have revoked, whatever the node's own records say, so the requirement
-      of [BOLT #5](05-onchain.md#failing-a-channel) not to broadcast an
-      outdated commitment transaction does not stop it.
+      Its signers' records, not the node's own, decide what they will sign,
+      so the requirement of [BOLT #5](05-onchain.md#failing-a-channel) not
+      to broadcast an outdated commitment transaction does not stop it.
     - MUST NOT do so once it has found `your_last_per_commitment_secret`
       correct for a `next_revocation_number` greater than expected: it has
       then fallen behind, and the requirements above for that case apply.

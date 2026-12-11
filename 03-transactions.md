@@ -1061,77 +1061,30 @@ A node generating its per-commitment secrets on a channel with
     recoverable as its funding key: for example, a node whose signers each
     hold a share of what generates its secrets SHOULD back up those shares
     with the same care as their shares of the funding key.
-  - if several signers generate its secrets, or hold shares of its funding
-    key:
-    - MUST ensure that no group of signers smaller than both the group whose
-      parts make up a secret and the group needed to sign its commitment
-      transaction, acting with its peer and with whatever coordinates its
-      signers, however out of date the node's records outside its signers
-      are, can:
-      - obtain both the secret of one of its commitment transactions and a
-        signature with which it can broadcast that commitment transaction;
-      - make it broadcast a commitment transaction it has revoked; or
-      - while the other signers can still sign, leave it without a commitment
-        transaction it has not revoked, with its HTLC transactions, that it
-        can broadcast on every funding output that a commitment transaction of
-        the node can still spend. A signer that has lost its records counts as
-        one that cannot sign.
-    - MUST have each signer keep its records of the commitment transactions
-      it has helped revoke or sign where restoring the signer, or the whole
-      node, from a backup cannot roll them back: a signer restored without
-      its latest records counts as one that has lost them.
-    - MUST generate each secret, and compute its per-commitment point, such
-      that no group of signers smaller than the one whose parts make up the
-      secret learns or chooses it before the node revokes that commitment; and
-      compute each per-commitment point, whether to send it or to check a
-      claimed secret against it, such that no group of signers smaller than
-      the one whose parts make up the secret can change it: for example, with
-      `t` signers' parts making up a secret and at least `2t - 1` signers,
-      from one share of the point from each of at least `2t - 1` signers, each
-      signed by the signer it comes from together with a value unique to the
-      channel and the commitment number, so that it cannot be replayed for
-      another commitment, and the same on every attempt, stopping if
-      the shares do not all lie on one polynomial of degree `t - 1`, whose
-      value at zero is the point.
-    - MUST NOT check `your_last_per_commitment_secret` by producing the
-      secret: it compares the claimed secret times `G` with the point of that
-      commitment number. It MAY also treat a commitment number above the
-      highest whose per-commitment point it has sent as one it has not
-      reached, and the secret claimed for it as incorrect, if it records that
-      number before it sends each point. That record may be out of date after
-      a restore, so a node that has judged a claim incorrect from it MUST NOT
-      broadcast any commitment transaction but the latest it has not revoked
-      that enough of its signers can sign.
-    - MUST NOT have a splice transaction signed unless its new funding key is
-      held by exactly the signers that held the funding key it replaces, all
-      of them, with the same threshold (the number of them needed to sign) as
-      the funding key it replaces.
-    - once it cannot revoke one of its commitment transactions (for example,
-      because a signer has helped sign it, or is lost for good), SHOULD fail
-      the channel, broadcasting the latest commitment transaction it has not
-      revoked that enough of its signers can sign, if the
-      [`channel_reestablish` requirements](02-peer-protocol.md#message-retransmission)
-      allow it.
-
-How the signers meet these requirements is internal to the node, which its
-peer cannot check, and this document does not specify it. The requirements
-cover only what the option changes: a coordinator could also take a node's
-funds by losing its peer's secrets, or by having a closing transaction signed
-while the channel goes on, neither of which depends on the option.
+  - if several signers generate its secrets:
+    - MAY treat a commitment number above the highest whose per-commitment
+      point it has sent as one it has not reached, and the secret claimed for
+      it as incorrect, if it records that number before it sends each point.
+      That record may be out of date after a restore, so a node that has
+      judged a claim incorrect from it MUST NOT broadcast any commitment
+      transaction but the latest it has not revoked that enough of its
+      signers can sign.
 
 A node whose secrets several signers generate, or whose funding key they hold
 shares of:
-  - MUST treat no depth as acceptable for a splice transaction, in
+  - MAY treat no depth as acceptable for a splice transaction, in
     [BOLT #2](02-peer-protocol.md#the-splice_locked-message)'s requirements to
     send `splice_locked` and `my_current_funding_locked`, until its signers
-    have seen it confirmed at a depth they treat as final, and so MUST NOT send
+    have seen it confirmed at a depth they treat as final, and so not send
     either for it before then, even with `option_zeroconf`, rather than as soon
     as `tx_signatures` have been exchanged as BOLT 2 recommends.
   - if the funding transaction had RBF attempts:
-    - MUST NOT send `channel_ready` until its signers have seen the funding
+    - MAY wait to send `channel_ready` until its signers have seen the funding
       transaction confirmed at a depth they treat as final.
 
-Both follow from the outcome above. Once both sides have sent `splice_locked`,
+Such a node waits to keep the outcome that the
+[guidance for multi-signer nodes](#guidance-for-multi-signer-nodes) describes.
+Once both sides have sent `splice_locked`,
 the peer signs no more commitment transactions on any other funding output, the
 one the splice spends and RBF attempts included. While a commitment transaction
 of the node could still spend one of those, for example because the splice
@@ -1205,33 +1158,92 @@ the [unified signature hash](#unified-signature-hash), and BOLT 2 requires
 `option_unified_sigs` on new channels, so a node following the BLAKE2b rules
 cannot open any simple taproot channel yet, with or without this option.
 
-For a node whose signing keys are held by several signers, the requirements
-below replace that document's use of `NonceGen` and `Sign` from the `musig2`
-BIP, which assume that one signer holds the whole secret nonce and secret key.
-Such a node:
-  - MUST produce each of its MuSig2 partial signatures such that no group of
-    signers smaller than the one it needs to sign learns the node's secret
-    nonce or another signer's key share, or can forge a partial signature,
-    including through concurrent signing sessions. This document does not
-    specify how: a threshold signing scheme proven secure for use within
-    MuSig2 is an example. To its peer the result is one ordinary partial
-    signature.
-  - MUST NOT derive its MuSig2 secret nonces from a seed that such a group
-    holds.
-  - MUST NOT use the same secret nonce for more than one partial signature,
-    however many groups of its signers could complete it, nor on two funding
-    outputs. Sending the same partial signature again is not another.
-  - each of its signers:
-    - MUST NOT use the same share of a secret nonce for more than one partial
-      signature. Sending again a partial signature it has kept is not
-      another.
-    - MUST record that it has used a nonce share, where restoring it from a
-      backup cannot roll the record back, before it sends a partial signature
-      made with it.
+A node whose signing keys are held by several signers:
+  - MAY make its MuSig2 secret nonces and partial signatures without that
+    document's `NonceGen` and `Sign` from the `musig2` BIP, which assume that
+    one signer holds the whole secret nonce and secret key. To its peer the
+    result is one ordinary partial signature, and the guidance below says how
+    it can do so safely.
   - MUST persist each verification nonce it sends, or whatever its signers
     need to reproduce it, before sending it, as that document already requires
     of nonces not made with its counter-based scheme.
-  - SHOULD keep what its signers need to complete a signature with each
+
+#### Guidance for Multi-signer Nodes
+
+This section is not normative. It describes what a node whose secrets several
+signers generate, or whose funding key they hold shares of, needs in order to
+keep the protection the option exists for. Its peer cannot check any of it, and
+it protects only the node's own funds; what the peer relies on is in the
+requirements above. How the signers meet it is internal to the node, and this
+document does not specify a protocol. It covers only what the option changes: a
+coordinator could also take a node's funds by losing its peer's secrets, or by
+having a closing transaction signed while the channel goes on, neither of which
+depends on the option.
+
+Such a node ensures that no group of signers smaller than both the group whose
+parts make up a secret and the group needed to sign its commitment
+transaction, acting with its peer and with whatever coordinates its signers,
+however out of date the node's records outside its signers are, can:
+  - obtain both the secret of one of its commitment transactions and a
+    signature with which it can broadcast that commitment transaction;
+  - make it broadcast a commitment transaction it has revoked; or
+  - while the other signers can still sign, leave it without a commitment
+    transaction it has not revoked, with its HTLC transactions, that it can
+    broadcast on every funding output that a commitment transaction of the
+    node can still spend. A signer that has lost its records counts as one
+    that cannot sign.
+
+To that end:
+  - Each signer keeps its records of the commitment transactions it has helped
+    revoke or sign where restoring the signer, or the whole node, from a backup
+    cannot roll them back: a signer restored without its latest records counts
+    as one that has lost them. This is also the condition for the
+    [`channel_reestablish`](02-peer-protocol.md#message-retransmission)
+    permission to broadcast where a node that cannot check
+    `your_last_per_commitment_secret` would otherwise wait.
+  - It generates each secret, and computes its per-commitment point, such that
+    no group of signers smaller than the one whose parts make up the secret
+    learns or chooses it before the node revokes that commitment; and computes
+    each per-commitment point, whether to send it or to check a claimed secret
+    against it, such that no group of signers smaller than the one whose parts
+    make up the secret can change it: for example, with `t` signers' parts
+    making up a secret and at least `2t - 1` signers, from one share of the
+    point from each of at least `2t - 1` signers, each signed by the signer it
+    comes from together with a value unique to the channel and the commitment
+    number, so that it cannot be replayed for another commitment, and the same
+    on every attempt, stopping if the shares do not all lie on one polynomial
+    of degree `t - 1`, whose value at zero is the point.
+  - It checks `your_last_per_commitment_secret` without producing the secret,
+    by comparing the claimed secret times `G` with the point of that
+    commitment number.
+  - It has a splice transaction signed only if its new funding key is held by
+    exactly the signers that held the funding key it replaces, all of them,
+    with the same sets of them able to sign as the funding key it replaces.
+  - Once it cannot revoke one of its commitment transactions (for example,
+    because a signer has helped sign it, or is lost for good), it fails the
+    channel, broadcasting the latest commitment transaction it has not revoked
+    that enough of its signers can sign, if the
+    [`channel_reestablish` requirements](02-peer-protocol.md#message-retransmission)
+    allow it.
+  - It waits as the requirements above allow before sending `splice_locked`,
+    or `channel_ready` after RBF attempts.
+
+On a simple taproot channel, such a node also:
+  - produces each of its MuSig2 partial signatures such that no group of
+    signers smaller than the one it needs to sign learns the node's secret
+    nonce or another signer's key share, or can forge a partial signature,
+    including through concurrent signing sessions: a threshold signing scheme
+    proven secure for use within MuSig2 is an example.
+  - does not derive its MuSig2 secret nonces from a seed that such a group
+    holds.
+  - uses each secret nonce for only one partial signature, however many groups
+    of its signers could complete it, and not on two funding outputs. Sending
+    the same partial signature again is not another.
+  - has each signer use each share of a secret nonce for only one partial
+    signature, and record that it has used it, where restoring it from a
+    backup cannot roll the record back, before it sends a partial signature
+    made with it.
+  - keeps what its signers need to complete a signature with each
     verification nonce it has sent at least as recoverable as their shares of
     the funding key: a verification nonce can fix which signers have to take
     part in the signature with which the node broadcasts its commitment
@@ -1325,8 +1337,10 @@ was rolled back would judge a true claim false and broadcast a revoked
 commitment. A multi-signer node may still treat a number above the highest
 point it has sent as one it has not reached, since otherwise one silent signer
 could leave a claim unchecked. That record need not be kept where a restore
-cannot roll it back: the outcome the node has to ensure stops it broadcasting a
-revoked commitment even if the record is out of date.
+cannot roll it back: a node that judges a claim incorrect from it may broadcast
+only the latest commitment it has not revoked that enough of its signers can
+sign, and signers that keep their own records, as the guidance describes,
+refuse a revoked one even when the node's records are out of date.
 
 The reconnection rules in
 [`channel_reestablish`](02-peer-protocol.md#message-retransmission) keep a
@@ -1338,15 +1352,20 @@ commitment transaction meanwhile, since it cannot yet tell whether that
 commitment has been revoked; but only when its peer claims a later state than
 it expects. It keeps the claim and checks it once it can, even if it has
 failed the channel meanwhile (it must, on an `error` from its peer), so that a
-peer cannot make up a claim and then leave the node relying on it to close: a
-claim that turns out false means its latest commitment was never revoked, and
-it can broadcast it. When the peer claims the state the node expects, the
-claim gives no reason to think the node is behind, and holding back would only
+peer cannot make up a claim and then leave the node relying on it to close. It
+keeps every such claim, from every reconnection, so that a later made-up claim
+cannot replace a true one. A claim that turns out false shows only that the
+peer made it up, not that the node is current: a node restored from an old
+backup may still be behind, so it broadcasts its latest commitment only if it
+does not know or assume that its state is outdated, as
+[BOLT #5](05-onchain.md#failing-a-channel) requires. When the peer claims the
+state the node expects, the claim gives no reason to think the node is behind, and holding back would only
 stall it, at every reconnection while a signer is unreachable, so it carries
 on and waits only to fail the channel over a claim that does not match. A
 claim of an earlier state than expected is handled as without the option. A
-node that meets the multi-signer requirements may instead fail the channel
-wherever those rules say not to broadcast, even while it cannot yet check,
+node whose signers keep their own records, as the guidance describes, may
+instead fail the channel wherever those rules say not to broadcast, even while
+it cannot yet check,
 broadcasting the latest commitment transaction it has not revoked that enough
 of its signers can sign: its signers keep their records where a restore cannot
 roll them back, and sign no revoked one whatever the node's own records say,
@@ -1386,7 +1405,7 @@ whoever combines it, so it cannot give the point before the secret.
 That alone does not stop a compromised signer, acting as the one that
 coordinates the others, from collecting both the secret of a commitment and a
 signature with which the node can broadcast that commitment, which hands the
-channel to the peer. The requirements state that outcome rather than a
+channel to the peer. The guidance states that outcome rather than a
 protocol, because the ways to it are many: the coordinator could have the
 commitment signed first, saying that the peer has stopped responding, and have
 it revoked afterwards, or revoke a later number instead to make it look
@@ -1411,14 +1430,26 @@ commitment it can broadcast, or without the HTLC transactions it needs to claim
 an HTLC in time, and has to keep the same one as the other signers, since
 signers shown different transactions with that number could each help revoke
 the current one while too few of them hold any one of those transactions to
-sign it. The requirements are stated for one group of signers, fixed for the
+sign it. The guidance is stated for one group of signers, fixed for the
 channel's life. A splice to a funding key that other signers hold would hand
-the channel's funds to them, outside every requirement here; one that needs
+the channel's funds to them, outside everything here; one that needs
 fewer of the signers to sign would lower that bound for the rest of the
 channel; one that needs more of them would let fewer of them stop the node
-signing at all, a close included; and one held by only some of them would let
-those drop a signer that refuses to sign. So a node cannot splice out a signer
+signing at all, a close included; one held by only some of them would let
+those drop a signer that refuses to sign; and in a nested scheme, one with the
+same signers and the same count could still change which sets of them can sign,
+and so drop one signer's veto. So a node cannot splice out a signer
 it has lost or no longer trusts: it has to close the channel and open another.
+
+The rules for multi-signer nodes are guidance rather than requirements because
+a peer cannot check any of them, and they protect only the node's own funds,
+much as how a single-signer node stores its keys is its own concern. What the
+peer relies on, the feature bits, the receiver's storage, the
+`channel_reestablish` rules and the exception to
+[BOLT #5](05-onchain.md#failing-a-channel), stays normative, and the one
+permission that is safe only if the signers keep their own records, to
+broadcast where a node that cannot check would otherwise wait, states that
+condition itself.
 
 The option is a `channel_type` add-on rather than a node-wide flag, so it is
 agreed per channel, and a channel's rules never change after it opens: a node
