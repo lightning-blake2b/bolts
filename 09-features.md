@@ -62,6 +62,7 @@ The Context column decodes as follows:
 | 66/67 | `option_onion_messages_only_channels` | Only accepts onion messages from peers with a channel | IN       | `option_onion_messages`     | [BOLT #4](04-onion-routing.md#onion-messages)                         |
 | 512/513 | `option_blake2b`                 | Follows the BLAKE2b proof of work rules                   | IN9O     |                             | [BOLT #9](09-features.md#the-blake2b-rules-bit)                        |
 | 514/515 | `option_unified_sigs`           | Signs with the unified opt-in signature hash              | INT      | `option_blake2b`            | [BOLT #3](03-transactions.md#unified-signature-hash)                   |
+| 516/517 | `option_splice_inflight_cap`    | Applies `max_htlc_value_in_flight` set in splices         | IN       | `option_splice`             | [BOLT #2](02-peer-protocol.md#the-splice_locked-message)               |
 
 ## Requirements
 
