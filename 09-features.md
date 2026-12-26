@@ -62,6 +62,7 @@ The Context column decodes as follows:
 | 66/67 | `option_onion_messages_only_channels` | Only accepts onion messages from peers with a channel | IN       | `option_onion_messages`     | [BOLT #4](04-onion-routing.md#onion-messages)                         |
 | 512/513 | `option_blake2b`                 | Follows the BLAKE2b proof of work rules                   | IN9O     |                             | [BOLT #9](09-features.md#the-blake2b-rules-bit)                        |
 | 514/515 | `option_unified_sigs`           | Signs with the unified opt-in signature hash              | INT      | `option_blake2b`            | [BOLT #3](03-transactions.md#unified-signature-hash)                   |
+| 518/519 | `option_pq_hybrid`              | Hybrid secp256k1 and Falcon-512 channel outputs           | INT      | `option_simple_close`       | [BOLT #3](03-transactions.md#hybrid-post-quantum-channels)   |
 
 ## Requirements
 
@@ -120,6 +121,39 @@ decoder that does not check for unknown even bits, as some do on paths that
 only display an invoice, accepts either; a node that pays from such a path
 would pay an invoice from a node without these rules, so the check belongs on
 every path that leads to a payment.
+
+## The hybrid post-quantum channel bit
+
+`option_pq_hybrid` is a channel type that adds a Falcon-512 signature check,
+through `OP_CHECKSIGPQVERIFY` from
+[bitcoinknots/bitcoin#531](https://github.com/bitcoinknots/bitcoin/pull/531),
+to every signature check that protects channel funds; it is described in
+[BOLT #3](03-transactions.md#hybrid-post-quantum-channels).
+
+A node:
+  - MUST NOT set bit 518 in `init` or `node_announcement`.
+  - MUST NOT set bit 519 unless `OP_CHECKSIGPQVERIFY` is in force for the next
+    block on its chain, and it supports the channel type.
+  - MUST NOT refuse a peer for failing to set bit 519.
+
+### Rationale
+
+This repository assigns its own additions from bit 512 up, away from the
+bits assigned upstream. 512/513 and 514/515 are
+taken, and 516/517 is proposed for `option_splice_inflight_cap`
+([#20](https://github.com/lightning-blake2b/bolts/pull/20)), so this takes the
+next pair. The feature is optional: the odd bit says a node can open such a
+channel, and the even bit is only used in `channel_type`, since requiring it
+in `init` would refuse every peer that cannot.
+
+The bit is tied to the opcode being in force rather than to a network, because
+the deployment in #531 is unscheduled everywhere and can only be set on
+regtest; a node on a chain without it has nothing to offer.
+
+`option_simple_close` is a dependency because the Falcon-512 closing
+signatures are only defined for `closing_complete` and `closing_sig`. The
+channel type has anchor outputs but does not depend on `option_anchors`,
+whose HTLC transactions it does not use.
 
 ## Rationale
 
