@@ -146,7 +146,12 @@ A node:
         - SHOULD use this fee to perform a *mutual close*.
       - otherwise:
       	- if the node knows or assumes its channel state is outdated:
-      	  - MUST NOT broadcast its *last commitment transaction*.
+      	  - MUST NOT broadcast its *last commitment transaction*, other than
+      	    as [BOLT #2](02-peer-protocol.md#message-retransmission) allows,
+      	    on a channel with `option_independent_secrets`, for a node that
+      	    revokes a commitment transaction only once enough of its signers
+      	    have recorded it that no group of them that can sign will sign it,
+      	    however out of date the node's own records are.
         - otherwise:
           - MUST broadcast the *last commitment transaction*, for which it has a
           signature, to perform a *unilateral close*.
